@@ -4,6 +4,9 @@ using Avro.Generic;
 using Confluent.Kafka;
 using Confluent.SchemaRegistry;
 using Confluent.SchemaRegistry.Serdes;
+using Deployagram.Core;
+using Deployagram.WireMock;
+using Deployagram.XUnit2;
 using WireMock.RequestBuilders;
 using WireMock.ResponseBuilders;
 using WireMock.Server;
@@ -14,17 +17,24 @@ namespace BookOverflow.Tests;
 
 [FeatureFile("./Features/BookSuggestions.feature")]
 [Collection(BookOverflowRunCollection.Name)]
-public sealed class BookSuggestionsFeature : Feature
+public sealed class BookSuggestionsFeature : Feature, IDisposable
 {
     private static readonly string BookJson = """{"name":"Refactoring","edition":"1st","format":"paperback","authors":["Fowler Martin","Beck Kent"]}""";
 
-    private readonly TestRun testRun;
+    private readonly BookOverflowRunFixture run;
     private WireMockServer? classicBooks;
     private (int Status, string Body) response;
 
-    public BookSuggestionsFeature(TestRun testRun)
+    public BookSuggestionsFeature(BookOverflowRunFixture run)
     {
-        this.testRun = testRun;
+        this.run = run;
+    }
+
+    // xUnit v2 creates a new feature instance for each scenario, and disposes it when the scenario has run.
+    public void Dispose()
+    {
+        classicBooks?.Stop();
+        DeployagramTestMarks.MarkEndAsync("BookSuggestionsFeature.A reader is given a book, and the suggestion is published").GetAwaiter().GetResult();
     }
 
     // Given: ClassicBooks has a book. The application's call to it must ask for JSON.
@@ -32,6 +42,7 @@ public sealed class BookSuggestionsFeature : Feature
     public void GivenClassicBooksHasTheBook()
     {
         classicBooks = WireMockServer.Start();
+        new WireMockRecorder(run.Logger!, "BookOverflow", "ClassicBooks").Attach(classicBooks);
         classicBooks
             .Given(Request.Create().WithPath("/ClassicBooks/random").WithHeader("Accept", "application/json").UsingGet())
             .RespondWith(Response.Create().WithStatusCode(200).WithHeader("Content-Type", "application/json").WithBody(BookJson));
@@ -41,14 +52,13 @@ public sealed class BookSuggestionsFeature : Feature
     [When(@"a reader asks BookOverflow for a suggestion")]
     public void WhenAReaderAsksBookOverflowForASuggestion()
     {
-        using var stub = classicBooks!;
-        var app = BookOverflowTestServer.StartAsync(new Uri(stub.Url!), testRun.Kafka).GetAwaiter().GetResult();
+        var app = BookOverflowTestServer.StartAsync(new Uri(classicBooks!.Url!), run).GetAwaiter().GetResult();
         try
         {
             var url = new Uri($"{app.Url}BookOverflow/suggestion?email={Uri.EscapeDataString(BookOverflowEnvironment.Email)}");
             using var http = new HttpClient();
-            using var httpResponse = http.GetAsync(url).GetAwaiter().GetResult();
-            response = ((int)httpResponse.StatusCode, httpResponse.Content.ReadAsStringAsync().GetAwaiter().GetResult());
+            var result = Inbound.GetAsync(run.Logger!, http, BookOverflowEnvironment.Caller, BookOverflowEnvironment.CalleeName, url).GetAwaiter().GetResult();
+            response = (result.Status, result.Body);
         }
         finally
         {
@@ -68,7 +78,7 @@ public sealed class BookSuggestionsFeature : Feature
     [And(@"the suggestion is published to SuppliedSuggestionsTopic")]
     public void AndTheSuggestionIsPublishedToSuppliedSuggestionsTopic()
     {
-        var kafka = testRun.Kafka;
+        var kafka = run.Kafka;
         using var registry = new CachedSchemaRegistryClient(new SchemaRegistryConfig { Url = kafka.SchemaRegistryUrl });
         using var consumer = new ConsumerBuilder<string, byte[]>(new ConsumerConfig
             {

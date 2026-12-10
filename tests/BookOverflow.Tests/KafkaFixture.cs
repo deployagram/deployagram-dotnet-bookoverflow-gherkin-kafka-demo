@@ -1,5 +1,6 @@
 using Confluent.Kafka;
 using Confluent.Kafka.Admin;
+using Deployagram.Kafka;
 using DotNet.Testcontainers.Builders;
 using DotNet.Testcontainers.Containers;
 using DotNet.Testcontainers.Networks;
@@ -11,7 +12,7 @@ namespace BookOverflow.Tests;
 /// Starts a Kafka broker (KRaft) and a Confluent Schema Registry for the test run, on a Docker network of their own, and
 /// creates the topic. The tests reach them on 127.0.0.1.
 /// </summary>
-public sealed class KafkaFixture
+public sealed class KafkaFixture : IKafkaBroker, IKafkaSchemaRegistry
 {
     private const string BrokerAlias = "kafka";
     private const string BrokerNetworkAddress = "kafka:29092";
